@@ -14,7 +14,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from functools import partial
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from agent.prompt_builder import CONTROL_FRAME_OPENERS
 from gateway import hosted_room_driver as driver
@@ -77,6 +77,16 @@ _REMOTE_MEMBER_FIELDS = frozenset({
     "connectionId", "connectionKind", "connectionLabel", "connection_id", "connection_kind", "connection_label",
     "remoteSource", "route", "sourceMissing", "sourceReachable", "sourceScoped", "targetProfile", "target_profile"})
 _USER_PAYLOAD_FIELDS = frozenset({"text", "thread_id"})
+# Where a member's model runs. Privacy is enforced by seat selection, not by convention: a
+# ``local_only`` discussion plans turns only for members marked ``local``, and an unmarked member
+# is ``cloud`` so the fail-closed case is the default.
+LOCALITY_LOCAL = "local"
+LOCALITY_CLOUD = "cloud"
+LOCALITIES = frozenset({LOCALITY_LOCAL, LOCALITY_CLOUD})
+# ``household_ok`` (default, absent) lets every seat take the task; ``local_only`` never leaves this machine.
+PRIVACY_HOUSEHOLD = "household_ok"
+PRIVACY_LOCAL_ONLY = "local_only"
+PRIVACY_LEVELS = frozenset({PRIVACY_HOUSEHOLD, PRIVACY_LOCAL_ONLY})
 _TURN_COORDINATE_FIELDS = frozenset(
     {"discussion_event_id", "member_id", "member_index", "round_index", "task_id", "thread_id", "turn_id", })
 _MEMBER_MESSAGE_FIELDS = _TURN_COORDINATE_FIELDS | {"text"}
@@ -126,6 +136,9 @@ class DiscussionMember:
     handle: str
     display_name: str = ""
     target: Mapping[str, Any] | None = None
+    #: Where this member's model runs. ``local_only`` discussions (privacy) exclude every
+    #: member not marked ``local``; the default is the fail-closed one.
+    locality: str = LOCALITY_CLOUD
 
 
 @dataclass(frozen=True)
@@ -235,10 +248,17 @@ def _all_failure_reasons() -> frozenset[str]:
 
 def validate_user_payload(value: Any) -> dict[str, Any]:
     """Validate and normalize the exact ``message.user`` Discussion payload."""
-    payload = _exact_fields(value, label="user payload", required=_USER_PAYLOAD_FIELDS, optional={"attachments"})
+    payload = _exact_fields(value, label="user payload", required=_USER_PAYLOAD_FIELDS,
+                            optional={"attachments", "privacy"})
     normalized: dict[str, Any] = {"thread_id": _identifier(payload["thread_id"], label="thread_id")}
     if "attachments" in payload:
         normalized["attachments"] = _message_manifest(payload["attachments"])
+    if "privacy" in payload:
+        # Absent means household_ok; anything unrecognised is a refusal, never a silent downgrade.
+        if payload["privacy"] not in PRIVACY_LEVELS:
+            raise DiscussionValidationError(
+                f"user payload privacy must be one of {sorted(PRIVACY_LEVELS)}")
+        normalized["privacy"] = payload["privacy"]
     text = payload["text"]
     if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_USER_TEXT_BYTES:
         raise DiscussionValidationError("user payload text must be a bounded string")
@@ -294,16 +314,19 @@ def _validate_member(raw: Any, index: int, known_profiles: set[str]) -> Discussi
             f"member {index} contains cross-gateway fields: {', '.join(sorted(remote_fields))}")
     member = _exact_fields(
         raw, label=f"member {index}", required=frozenset({"member_id", "profile", "handle"}),
-        optional=frozenset({"display_name", "target"}))
+        optional=frozenset({"display_name", "target", "locality"}))
     member_id, profile, handle = (
         _identifier(member[field], label=f"member {index} {label}")
         for field, label in (("member_id", "id"), ("profile", "profile"), ("handle", "handle")))
+    locality = member.get("locality", LOCALITY_CLOUD)
+    if locality not in LOCALITIES:
+        raise DiscussionValidationError(f"member {index} locality must be one of {sorted(LOCALITIES)}")
     target = _validate_member_target(member.get("target"), profile=profile, known_profiles=known_profiles, index=index)
     if not isinstance(display_name := member.get("display_name", ""), str):
         raise DiscussionValidationError(f"member {index} display_name must be a string")
     if len(display_name := display_name.strip()) > hosted_rooms.MAX_ACTOR_LABEL_CHARS:
         raise DiscussionValidationError(f"member {index} display_name is too long")
-    return DiscussionMember(member_id, profile, handle, display_name, target)
+    return DiscussionMember(member_id, profile, handle, display_name, target, locality)
 
 
 def validate_roster(value: Any, *, local_profiles: Iterable[str]) -> tuple[DiscussionMember, ...]:
@@ -784,6 +807,11 @@ def _bounded_task_delta(messages: Sequence[_ValidatedEvent], *, watermark: int,
     return selected, attachments
 
 
+def _local_only(discussion: _ValidatedEvent) -> bool:
+    """True when this discussion is restricted to seats that run on this machine."""
+    return discussion.payload.get("privacy") == PRIVACY_LOCAL_ONLY
+
+
 def _first_round_responders(discussion: _ValidatedEvent, room: DiscussionRoom) -> tuple[DiscussionMember, ...]:
     """The human's message with no mention addresses everyone. A scheduled post is only a message in the
     room: it pulls in exactly the members it @mentions, and a failure notice pulls in nobody."""
@@ -872,6 +900,16 @@ def plan_next_task(
         if not responders and round_index == resume_round:
             # The round after the pause: with nobody cited, the whole room picks the discussion back up.
             responders = room.members
+        if _local_only(discussion):
+            # Privacy is structural, not advisory: a local_only discussion may plan turns only for seats
+            # that run on this machine. A cloud seat cannot be pulled in by a mention, by the router, or
+            # by a peer citing it in a later round.
+            if responders is None:
+                responders = ()
+            chosen = cast("tuple[DiscussionMember, ...]", responders)
+            responders = tuple(member for member in chosen if member.locality == LOCALITY_LOCAL)
+            if not responders:
+                return decide("bounded", "no_local_seat")
         for member_index, member in enumerate(_rotate(responders, round_index)):
             watermark = watermarks.get((thread_id, member.member_id), 0)
             delta, attachments = _bounded_task_delta(thread_messages, watermark=watermark, member=member)
