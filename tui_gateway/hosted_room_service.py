@@ -955,6 +955,7 @@ class HostedRoomService:
                 {
                     "member_id": member.member_id, "profile": member.profile,
                     "handle": member.handle, "target": dict(member.target or {}),
+                    "locality": member.locality,
                     **({"display_name": member.display_name} if member.display_name else {})}
                 for member in normalized],
             authority_gateway_id=hosted_rooms.local_authority_gateway_id())
@@ -986,6 +987,7 @@ class HostedRoomService:
             eligible = set(self.local_profiles() if eligible_profiles is None else eligible_profiles)
             normalized = discussion.validate_roster(members, local_profiles=eligible | known_local_profiles)
             roster = [{"member_id": m.member_id, "profile": m.profile, "handle": m.handle, "target": dict(m.target or {}),
+                       "locality": m.locality,
                        **({"display_name": m.display_name} if m.display_name else {})} for m in normalized]
             ready = False
             if previous_edit is None:
