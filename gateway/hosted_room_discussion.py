@@ -690,7 +690,10 @@ def _requires_direct_reply(
     # Only the user's initial address requires a reply. A later peer handoff may
     # legitimately pass after this member has already answered that user.
     return (round_index == 0 and source is not None and source.kind == "message.user"
-            and member in resolve_mentions((str(source.payload["text"]),), room.members, default_all=False))
+            and (member in resolve_mentions((str(source.payload["text"]),), room.members, default_all=False)
+                 # A private message is a direct request to the local seats: only this machine may answer it,
+                 # so the "speak only if you add something new" rule would leave the household with silence.
+                 or _local_only(source)))
 
 
 def _make_task_plan(
@@ -928,6 +931,11 @@ def plan_next_task(
                 input_context=(validate_task_input({"watermark": watermark, "event_seqs": [event.seq for event in delta]})
                     if freeze_input_context or attachments else None)))
         if not any(int(event.payload["round_index"]) == round_index for event in member_messages):
+            if _local_only(discussion) and not member_messages:
+                # The household asked something only this machine may answer and no local seat replied.
+                # Say so: a private question must never end in silence the person cannot distinguish
+                # from having been ignored.
+                return decide("settled", "no_local_reply")
             return decide("settled", "silent_round")
         if round_index == max_rounds - 1:
             return decide("bounded", "max_rounds")

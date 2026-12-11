@@ -38,6 +38,20 @@ def _user_event(text: str, *, privacy: str | None = None, seq: int = 1) -> dict:
             "actor": USER, "payload": payload, "authority_epoch": 1}
 
 
+def _settled(discussion_event: dict, *, seq: int = 2, member_id: str = "m_local",
+             passed: bool = True, message_event_id: str | None = None) -> dict:
+    """A `turn.settled` event as the gateway publishes it: either a reply or a deliberate pass."""
+    return {
+        "room_id": "room", "seq": seq, "event_id": f"s{seq}", "kind": "turn.settled",
+        "actor": {"kind": "gateway", "id": "gw"}, "authority_epoch": 1,
+        "payload": {
+            "discussion_event_id": discussion_event["event_id"], "member_id": member_id, "member_index": 0,
+            "round_index": 0, "task_id": "dtask:abc", "thread_id": discussion_event["payload"]["thread_id"],
+            "turn_id": f"d{discussion_event['seq']}.r0.p0.s{discussion_event['seq']}.mabc", "seen_through_seq": 1,
+            "message_event_id": message_event_id, "passed": passed},
+    }
+
+
 def _plan(*events: dict):
     return discussion.plan_next_task(ROOM, list(events), local_profiles=PROFILES)
 
@@ -97,6 +111,31 @@ def test_local_only_with_no_local_seat_in_the_roster_plans_nothing():
     decision = discussion.plan_next_task(room, [_user_event("private", privacy="local_only")],
                                          local_profiles=PROFILES)
     assert (decision.status, decision.reason) == ("bounded", "no_local_seat")
+
+
+# ── a private question must be answered, never silently ignored ───────────────
+
+
+def test_local_only_turn_requires_a_reply_even_with_no_mention():
+    """The local seat was not named, but a private message is addressed to it by definition."""
+    decision = _plan(_user_event("Where is the medication schedule kept?", privacy="local_only"))
+    assert decision.task is not None
+    prompt = decision.task.payload["prompt"]
+    assert 'Do not return "(pass)"' in prompt
+    assert 'nothing new worth adding' not in prompt
+
+
+def test_unmarked_turn_keeps_the_speak_only_when_new_rule():
+    decision = _plan(_user_event("Tell the room about the new boiler."))
+    assert decision.task is not None
+    assert 'reply with exactly "(pass)"' in decision.task.payload["prompt"]
+
+
+def test_local_only_round_where_the_seat_passed_reports_no_local_reply():
+    """Silence is not an answer: the room marks the thread so the surface can say so plainly."""
+    user = _user_event("Where is the medication schedule kept?", privacy="local_only")
+    decision = _plan(user, _settled(user, passed=True))
+    assert (decision.status, decision.reason) == ("settled", "no_local_reply")
 
 
 # ── roster edits ──────────────────────────────────────────────────────────────
