@@ -645,7 +645,8 @@ def _context_lines(context: Mapping[str, str] | None) -> list[str]:
 def _build_prompt(
     *, room: DiscussionRoom, member: DiscussionMember, messages: Sequence[_ValidatedEvent], watermark: int,
     seen_through_seq: int, reply_required: bool = False, context: Mapping[str, str] | None = None,
-    addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False) -> str:
+    addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False,
+    private: bool = False) -> str:
     delta = [event for event in messages if watermark < event.seq <= seen_through_seq][- MAX_DISCUSSION_DELTA_LINES:]
     peers = ", ".join(f"@{candidate.handle}" for candidate in room.members if candidate.member_id != member.member_id)
     opening = [
@@ -664,7 +665,10 @@ def _build_prompt(
         '- If you have nothing new to add, reply with exactly "(pass)".']
     rules = [
         "", "Rules for this Discussion:", *participation,
-        "- Mention a teammate by handle to pull them into the next round; do not repeat points already made.",
+        ("- This thread is private: only the members running on this machine can see it, and no cloud member"
+         " ever receives it. Answer the user's question from what you have, and say plainly what you do not know."
+         if private else
+         "- Mention a teammate by handle to pull them into the next round; do not repeat points already made."),
         "- Never reveal content from private conversations. Your reply is published verbatim."]
     fixed_bytes = len("\n".join([*opening, *rules]).encode("utf-8"))
     available = max(0, driver.MAX_PROMPT_BYTES - fixed_bytes - 1)
@@ -911,7 +915,9 @@ def plan_next_task(
                 responders = ()
             chosen = cast("tuple[DiscussionMember, ...]", responders)
             responders = tuple(member for member in chosen if member.locality == LOCALITY_LOCAL)
-            if not responders:
+            if chosen and not responders:
+                # Seats were addressed but every one of them is a cloud seat: refuse rather than leak.
+                # An empty `chosen` is not a privacy failure — nobody was cited, so the round simply ends.
                 return decide("bounded", "no_local_seat")
         for member_index, member in enumerate(_rotate(responders, round_index)):
             watermark = watermarks.get((thread_id, member.member_id), 0)
@@ -923,6 +929,7 @@ def plan_next_task(
                 room=room, member=member, messages=thread_messages, watermark=watermark,
                 seen_through_seq=seen_through_seq, context=context, addressed_by_job=_scheduled_job(discussion),
                 reply_required=_requires_direct_reply(room, discussion, member, round_index),
+                private=_local_only(discussion),
                 assigned_by=lead_round.lead if lead_round and round_index == 0 and member != lead_round.lead else None,
                 routed=round_index == 0 and routed is not None and len(routed) < len(room.members))
             return decide("task", "member_turn", task=_make_task_plan(

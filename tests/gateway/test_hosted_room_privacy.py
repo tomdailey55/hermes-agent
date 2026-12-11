@@ -131,6 +131,20 @@ def test_unmarked_turn_keeps_the_speak_only_when_new_rule():
     assert 'reply with exactly "(pass)"' in decision.task.payload["prompt"]
 
 
+def test_a_private_turn_tells_the_seat_the_thread_is_private():
+    """Otherwise a local model treats a private thread as public and refuses to answer in it."""
+    decision = _plan(_user_event("Where is the medication schedule kept?", privacy="local_only"))
+    assert decision.task is not None
+    prompt = decision.task.payload["prompt"]
+    assert "This thread is private" in prompt and "no cloud member" in prompt
+
+
+def test_an_ordinary_turn_is_not_described_as_private():
+    decision = _plan(_user_event("Tell the room about the new boiler."))
+    assert decision.task is not None
+    assert "This thread is private" not in decision.task.payload["prompt"]
+
+
 def test_local_only_round_where_the_seat_passed_reports_no_local_reply():
     """Silence is not an answer: the room marks the thread so the surface can say so plainly."""
     user = _user_event("Where is the medication schedule kept?", privacy="local_only")
