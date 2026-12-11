@@ -180,7 +180,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         normalized = validate_roster(members, local_profiles=self.local_profiles())
         room = self.insert_room(room_id=room_id, name=name, owner=owner, members=[
             {'member_id': member.member_id, 'profile': member.profile, 'handle': member.handle,
-             'target': dict(member.target or {}),
+             'target': dict(member.target or {}), 'locality': member.locality,
              **({'display_name': member.display_name} if member.display_name else {})}
             for member in normalized])
         self.runtime.wakeup()
