@@ -217,6 +217,16 @@ def _kept_seat_gains_local_target(old: Mapping[str, Any], member: Mapping[str, A
     return old.get("target") in (None, {}) and {**old, "target": {"kind": "local", "profile": old["profile"]}} == member
 
 
+def _kept_seat_locality_only_change(old: Mapping[str, Any], member: Mapping[str, Any]) -> bool:
+    """Locality is a routing attribute, not an identity: an edit may set it and change nothing else.
+
+    Marking a seat local or cloud moves no handle, profile or target, so it cannot impersonate another
+    Bot — while refusing it would leave every existing room unable to run a private discussion.
+    """
+    return ({key: value for key, value in old.items() if key != "locality"}
+            == {key: value for key, value in member.items() if key != "locality"})
+
+
 def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, Any]],
                       former_rosters: Iterable[list[dict[str, Any]]], context: Mapping[str, str]) -> None:
     """Refuse a roster edit that changes a kept seat, adds or drops a peer seat, gives a former
@@ -231,7 +241,8 @@ def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, An
         if (member.get("target") or {}).get("kind") == "peer" and (
                 old is None or (old.get("target") or {}).get("kind") != "peer"):
             raise RoomMembershipPeerError("Adding a Bot from another gateway is only available when creating a room.")
-        if old is not None and not _kept_seat_gains_local_target(old, member):
+        if old is not None and not (_kept_seat_gains_local_target(old, member)
+                                    or _kept_seat_locality_only_change(old, member)):
             raise RoomMembershipIdentityError("Existing member identities must be kept unchanged.")
     if any((member.get("target") or {}).get("kind") == "peer" and member_id not in proposed
            for member_id, member in retained.items()):

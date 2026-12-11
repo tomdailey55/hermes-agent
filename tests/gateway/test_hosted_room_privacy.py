@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from gateway import hosted_room_discussion as discussion
+from session_rules.hosted_rooms import RoomMembershipIdentityError, check_member_edit
 
 PROFILES = {"p_local", "p_cloud_a", "p_cloud_b"}
 
@@ -96,3 +97,15 @@ def test_local_only_with_no_local_seat_in_the_roster_plans_nothing():
     decision = discussion.plan_next_task(room, [_user_event("private", privacy="local_only")],
                                          local_profiles=PROFILES)
     assert (decision.status, decision.reason) == ("bounded", "no_local_seat")
+
+
+# ── roster edits ──────────────────────────────────────────────────────────────
+
+
+def test_an_existing_seat_may_be_marked_local_and_nothing_else():
+    """Locality is routing, not identity: setting it is legal, moving a handle still is not."""
+    old = {"member_id": "m1", "profile": "p_local", "handle": "local", "target": {"kind": "local", "profile": "p_local"}}
+    marked = dict(old, locality="local")
+    check_member_edit([marked], [old], [], {"routing": "everyone"})  # does not raise
+    with pytest.raises(RoomMembershipIdentityError):
+        check_member_edit([dict(marked, handle="someone_else")], [old], [], {"routing": "everyone"})
